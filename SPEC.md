@@ -40,14 +40,6 @@ Linux X11, and Windows.
 On X11, if a filename already exists in the same second, `-2`, `-3`, ... is
 appended before the extension rather than overwriting.
 
-### Monthly-to-daily migration
-
-An earlier layout used `YYYY-month-images` and `YYYY-month-txt` folders
-(lowercase English month names). The organizer does not split them
-automatically; [`linux-x11/split-monthly-clipboard-folders.py`](linux-x11/split-monthly-clipboard-folders.py)
-moves files from monthly folders into daily folders without overwriting (run
-with `--dry-run` first) and removes each monthly folder once empty.
-
 ## Short clips, keys, and passwords are not saved
 
 Every platform's saver skips:

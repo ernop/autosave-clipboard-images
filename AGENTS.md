@@ -14,13 +14,12 @@ screenshot-to-clipboard helpers for GNOME Wayland, Linux X11, and Windows.
   clipboard. Installer: `gnome/install-snip-clipboard.sh`.
 - `linux-x11/` — GTK/X11 clipboard saver (`linux-clipboard-saver.py`), shared
   storage/secret module (`clipboard_storage.py`), X11 screenshot helper
-  (`screenshot-to-clipboard.py`), monthly-to-daily migration helper
-  (`split-monthly-clipboard-folders.py`), and installers
+  (`screenshot-to-clipboard.py`), and installers
   (`install-clipboard-saver.sh`, `install-cinnamon-screenshot-keys.sh`).
 - `windows/` — Windows clipboard watcher (`SaveClipboardWatcher.ps1`), daily
-  storage and secret module (`ClipboardStorage.ps1`), Scheduled Task installers
-  (`install-clipboard-watcher.ps1`, `fix-clipboard-watcher-task.ps1`),
-  `README.md`, and `RELIABILITY.md`.
+  storage and secret module (`ClipboardStorage.ps1`), and Scheduled Task
+  installer (`install-clipboard-watcher.ps1`, supports `-Rebuild` / elevated
+  recreation).
 - `tests/` — shared test fixtures (`cases.json`, `secret-cases.json`) and
   platform test suites (`test-storage.js`, `test-capture.cjs`,
   `test_storage.py`, `test_x11_capture.py`, `test-storage.ps1`, `run-all.sh`).

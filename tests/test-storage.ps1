@@ -41,7 +41,7 @@ Assert ((Move-CompletedClipboardDays $root ([datetime]'2026-09-23')).moved -eq 1
 Assert ((Move-CompletedClipboardDays $root ([datetime]'2026-09-24')).moved -eq 1) 'Rollover'
 Write-Output "PASS PowerShell: $($cases.Count) policy cases, $($secretCases.Count) secret cases, moves, collisions, metadata, resume, rollover"
 [System.IO.Directory]::Delete($root, $true)
-foreach ($psFile in 'SaveClipboardWatcher.ps1', 'ClipboardStorage.ps1', 'install-clipboard-watcher.ps1', 'fix-clipboard-watcher-task.ps1') {
+foreach ($psFile in 'SaveClipboardWatcher.ps1', 'ClipboardStorage.ps1', 'install-clipboard-watcher.ps1') {
     $tokens = $null; $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile(
         (Join-Path $PSScriptRoot "../windows/$psFile"), [ref]$tokens, [ref]$errors) | Out-Null

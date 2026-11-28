@@ -1,19 +1,28 @@
-# Install or update the SaveClipboardWatcher scheduled task to run from this repo.
+﻿# Install, update, or rebuild the SaveClipboardWatcher scheduled task.
 #
 # Behavior:
-# - If SaveClipboardWatcher already exists: updates its action to point directly
-#   at windows\SaveClipboardWatcher.ps1 in this repo (wrapped in conhost --headless)
-#   and restarts the watcher. Works without admin rights for user-level tasks; if an
-#   older admin-owned task denies modification, run .\windows\fix-clipboard-watcher-task.ps1
-#   from an elevated PowerShell once.
-# - If the task does not exist: creates a user-level task with dual triggers
-#   (logon + 5-minute periodic persistence) and starts it.
+# - If SaveClipboardWatcher does not exist: creates a user-level task with dual
+#   triggers and starts it (works without admin rights).
+# - If SaveClipboardWatcher already exists:
+#   - When run elevated or with -Rebuild: stops the watcher, replaces the task
+#     with the canonical always-running settings pointing at this repo, and starts it.
+#   - When run non-elevated without -Rebuild: repoints the task action at this
+#     repo's SaveClipboardWatcher.ps1 and restarts it. If an older admin-owned
+#     task denies modification, fails loudly — re-run from an elevated PowerShell.
 #
-# Reliability pattern (see windows/RELIABILITY.md):
-# - TWO TRIGGERS: Logon (post-reboot) + Periodic every 5 min (ongoing persistence)
-# - Logon trigger's repetition only activates after natural logon, so periodic is essential
-# - MultipleInstances=IgnoreNew (running instance isn't disturbed by repeat triggers)
-# - [TimeSpan]::MaxValue is rejected by Task Scheduler; use 9999 days instead
+# Why dual triggers (external timer beats internal retry):
+# - After reboot, Windows can kill an early logon process (0xC000013A); internal
+#   retry loops die with the process, and RestartInterval misses forced kills.
+# - Trigger 1 (Logon + 30s delay): starts cleanly after reboot.
+# - Trigger 2 (Periodic every 5 min for 9999 days): guarantees ongoing recovery
+#   even after manual Start-ScheduledTask (logon-trigger repetition only arms
+#   after a natural logon). [TimeSpan]::MaxValue is rejected by Task Scheduler.
+# - MultipleInstances=IgnoreNew: repeat ticks do not disturb a running watcher.
+# - conhost.exe --headless: avoids flashing a Windows Terminal window every 5 min.
+
+param(
+    [switch] $Rebuild
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -36,6 +45,40 @@ $Action = New-ScheduledTaskAction `
     -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`"" `
     -WorkingDirectory $RepoRoot
 
+function Stop-WatcherProcesses {
+    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
+    Get-CimInstance Win32_Process |
+        Where-Object { $_.CommandLine -like '*SaveClipboardWatcher.ps1*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Register-WatcherTask {
+    $TriggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $TriggerLogon.Delay = "PT30S"
+
+    $TriggerPeriodic = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+        -RepetitionInterval (New-TimeSpan -Minutes 5) `
+        -RepetitionDuration (New-TimeSpan -Days 9999)
+
+    $Settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
+        -MultipleInstances IgnoreNew
+
+    Register-ScheduledTask `
+        -TaskName $TaskName `
+        -Action $Action `
+        -Trigger @($TriggerLogon, $TriggerPeriodic) `
+        -Settings $Settings `
+        -Description $Description `
+        -RunLevel Limited | Out-Null
+}
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+
 $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($existingTask) {
     $actions = @($existingTask.Actions)
@@ -45,6 +88,21 @@ if ($existingTask) {
     )
     if (-not $isExpectedAction) {
         throw "Existing task '$TaskName' has an unexpected action; refusing to modify."
+    }
+
+    if ($isAdmin -or $Rebuild) {
+        Stop-WatcherProcesses
+        try {
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        }
+        catch {
+            throw "Failed to replace existing task '$TaskName'. Re-run from an elevated PowerShell. Underlying error: $($_.Exception.Message)"
+        }
+        Register-WatcherTask
+        Start-ScheduledTask -TaskName $TaskName
+        Write-Host "Rebuilt and started scheduled task '$TaskName' with canonical always-running settings."
+        Write-Host "Script: $ScriptPath"
+        return
     }
 
     $needsUpdate = (
@@ -57,16 +115,11 @@ if ($existingTask) {
             Set-ScheduledTask -TaskName $TaskName -Action $Action | Out-Null
         }
         catch {
-            throw "Failed to repoint existing task '$TaskName' to '$ScriptPath'. If this task was created elevated, run .\windows\fix-clipboard-watcher-task.ps1 from an elevated PowerShell. Underlying error: $($_.Exception.Message)"
+            throw "Failed to repoint existing task '$TaskName' to '$ScriptPath'. If this task was created elevated, re-run .\windows\install-clipboard-watcher.ps1 from an elevated PowerShell. Underlying error: $($_.Exception.Message)"
         }
     }
 
-    # Stop any existing watcher process (including one launched from a previous repo path) and restart.
-    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
-    Get-CimInstance Win32_Process |
-        Where-Object { $_.CommandLine -like '*SaveClipboardWatcher.ps1*' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-
+    Stop-WatcherProcesses
     Start-ScheduledTask -TaskName $TaskName
 
     if ($needsUpdate) {
@@ -77,27 +130,7 @@ if ($existingTask) {
     return
 }
 
-# No existing task: create a user-level task (works without admin rights).
-$TriggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$TriggerLogon.Delay = "PT30S"
-
-$TriggerPeriodic = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 9999)
-
-$Settings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable `
-    -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -MultipleInstances IgnoreNew
-
-Register-ScheduledTask `
-    -TaskName $TaskName `
-    -Action $Action `
-    -Trigger @($TriggerLogon, $TriggerPeriodic) `
-    -Settings $Settings `
-    -Description $Description `
-    -RunLevel Limited | Out-Null
-
+Register-WatcherTask
 Start-ScheduledTask -TaskName $TaskName
 
 Write-Host "Installed and started scheduled task '$TaskName'."

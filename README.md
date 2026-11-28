@@ -78,22 +78,49 @@ bash linux-x11/install-cinnamon-screenshot-keys.sh
 
 ### Windows (`windows/`)
 
-PowerShell watcher using Win32 `AddClipboardFormatListener` via an inline C#
-hidden message-only window, kept alive by a Windows Scheduled Task
-(`SaveClipboardWatcher`) with dual triggers (logon + 5-minute periodic
-re-trigger). See [windows/README.md](windows/README.md) and
-[windows/RELIABILITY.md](windows/RELIABILITY.md).
+PowerShell watcher (`windows/SaveClipboardWatcher.ps1` +
+`windows/ClipboardStorage.ps1`) using Win32 `AddClipboardFormatListener` via an
+inline C# hidden message-only window, kept alive by a Scheduled Task
+(`SaveClipboardWatcher`). Daily archiving runs in a separate child PowerShell
+process so it never stalls capture.
 
 ```powershell
 .\windows\install-clipboard-watcher.ps1
 ```
 
-If an existing task was created elevated and refuses modification, rebuild it
-once from an elevated PowerShell:
+Creates the user-level task if absent, or repoints an existing user-level task
+to this repo and restarts it. Run from an elevated PowerShell (or pass
+`-Rebuild`) to replace an older or admin-owned task with the canonical
+always-running settings.
+
+**Why dual triggers (instead of in-process retry or a watchdog):**
+- **Logon trigger (30 s delay):** restarts after reboot once the desktop session is ready (early boot kills with `0xC000013A` terminate any in-process retry loop).
+- **Periodic trigger (every 5 min for 9999 days):** recovers from crashes even after manual `Start-ScheduledTask` (logon-trigger repetition only arms on natural logon; `[TimeSpan]::MaxValue` is rejected by Task Scheduler).
+- **`MultipleInstances=IgnoreNew`:** repeat ticks leave a running watcher untouched.
+- **`conhost.exe --headless`:** prevents Windows Terminal from flashing a window every 5 minutes.
+
+**Observe, verify, or restart:**
 
 ```powershell
-.\windows\fix-clipboard-watcher-task.ps1
+# Live-tail activity log (text clips log character counts only, never text/filenames)
+Get-Content C:\Screenshots\watcher.log -Wait
+
+# Check running process and task state (fresh launch spends ~2s compiling inline C#)
+Get-CimInstance Win32_Process |
+  Where-Object { $_.CommandLine -match '-File.*SaveClipboardWatcher\.ps1' } |
+  Select-Object ProcessId, CreationDate
+Get-ScheduledTask -TaskName SaveClipboardWatcher | Select-Object TaskName, State
+
+# Restart
+Get-CimInstance Win32_Process |
+  Where-Object { $_.CommandLine -match '-File.*SaveClipboardWatcher\.ps1' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Start-ScheduledTask -TaskName SaveClipboardWatcher
 ```
+
+*Known limitation:* images are read from the `Bitmap` clipboard format (covers
+Snipping Tool, `PrtScn`, and most app copies). Sources exposing an image only as
+PNG/DIB may be missed unless `Clipboard::GetImage()` is also checked.
 
 ## Tests
 
