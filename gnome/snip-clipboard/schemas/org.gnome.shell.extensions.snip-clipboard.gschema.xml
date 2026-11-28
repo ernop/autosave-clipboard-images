@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.snip-clipboard"
+          path="/org/gnome/shell/extensions/snip-clipboard/">
+    <key name="screen-to-clipboard" type="as">
+      <default><![CDATA[['Print']]]></default>
+      <summary>Copy the whole screen to the clipboard</summary>
+      <description>Instant full-screen capture straight to the clipboard. No overlay, no grab, no flash, no sound.</description>
+    </key>
+    <key name="window-to-clipboard" type="as">
+      <default><![CDATA[['<Alt>Print']]]></default>
+      <summary>Copy the focused window to the clipboard</summary>
+      <description>Instant capture of the focused window straight to the clipboard. No overlay, no grab, no flash, no sound.</description>
+    </key>
+    <key name="region-to-clipboard" type="as">
+      <default><![CDATA[['<Shift>Print']]]></default>
+      <summary>Snip a region to the clipboard</summary>
+      <description>Select a screen region and copy it straight to the clipboard.</description>
+    </key>
+  </schema>
+</schemalist>

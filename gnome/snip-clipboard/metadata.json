@@ -1,0 +1,8 @@
+{
+  "uuid": "snip-clipboard@ef",
+  "name": "Snip to Clipboard",
+  "description": "Press a key, drag a region, and it is copied straight to the clipboard. No confirmation button, no remembered region, no sound, no saved file. Built for GNOME 50 Wayland.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.snip-clipboard",
+  "version": 1
+}
