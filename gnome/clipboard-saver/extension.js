@@ -40,7 +40,7 @@ export default class ClipboardImageSaverExtension extends Extension {
             'owner-changed', this._onOwnerChanged.bind(this));
         this._requestArchive(state);
         this._armDayTimer(state);
-        console.log('clipboard-image-saver: enabled (v6: daily archive folders)');
+        console.log('clipboard-image-saver: enabled (v7: daily archive folders under archives/)');
     }
 
     disable() {
@@ -74,7 +74,8 @@ export default class ClipboardImageSaverExtension extends Extension {
             while (state.archiveRequested) {
                 state.archiveRequested = false;
                 const result = await archiveCompletedDays(state.root);
-                console.log(`clipboard-image-saver: archived ${result.moved} files`);
+                const foldersNote = result.movedFolders ? `, ${result.movedFolders} folders` : '';
+                console.log(`clipboard-image-saver: archived ${result.moved} files${foldersNote}`);
                 if (result.errors.length)
                     throw new Error(result.errors.join('\n'));
             }

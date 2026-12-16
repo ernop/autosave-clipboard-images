@@ -15,5 +15,5 @@ const enabled = settings.get_strv("enabled-extensions");
 if (!enabled.includes(uuid)) settings.set_strv("enabled-extensions", [...enabled, uuid]);
 imports.gi.Gio.Settings.sync();'
 
-echo "Installed clipboard-image-saver@ernop v6. GNOME caches loaded JavaScript; updates take effect at next login."
+echo "Installed clipboard-image-saver@ernop v7. GNOME caches loaded JavaScript; updates take effect at next login."
 echo "The currently loaded saver continues capturing until then."

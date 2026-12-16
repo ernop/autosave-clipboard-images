@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import re
+import sys
 import unicodedata
 from datetime import datetime
 from pathlib import Path
 
-from gi.repository import Gio
+from gi.repository import Gio, GLib
 
+ARCHIVE_DIR = 'archives'
 IMAGES = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'svg',
           'svg+xml', 'avif', 'heic', 'heif', 'ico', 'x-icon',
           'vnd.microsoft.icon', 'x-bmp', 'x-ms-bmp'}
 COMPACT = re.compile(r'(?:^|_)(\d{4})(\d{2})(\d{2})_?(\d{2})(\d{2})(\d{2})(?:_[a-fA-F0-9]{64})?(?:-\d+)?$')
 SCREENSHOT = re.compile(r'^Screenshot [Ff]rom (\d{4})-(\d{2})-(\d{2})')
+DAILY_DIR = re.compile(r'^(\d{4})-(\d{2})-(\d{2})-(images|txt)$')
+MOVE_FLAGS = Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE
 
 # Short clips, keys and passwords are not saved (SPEC.md). The same rule is in
 # gnome/clipboard-saver/secrets.js and windows/ClipboardStorage.ps1, which must
@@ -87,6 +92,16 @@ def write_new(directory: Path, stem: str, suffix: str, data: bytes) -> Path:
             number += 1
 
 
+def completed_archive_dir(name: str, now: datetime) -> str | None:
+    match = DAILY_DIR.fullmatch(name)
+    if not match:
+        return None
+    date = datetime(*map(int, match.groups()[:3]))
+    if date.date() >= now.date():
+        return None
+    return name
+
+
 def archive_folder(name: str, modified: datetime, now: datetime) -> str | None:
     saved_image = re.fullmatch(r'\d{14}_[a-fA-F0-9]{64}\.([A-Za-z0-9.+-]+)', name)
     ext = (saved_image[1] if saved_image else name.rsplit('.', 1)[-1]).lower()
@@ -97,7 +112,7 @@ def archive_folder(name: str, modified: datetime, now: datetime) -> str | None:
     date = datetime(*map(int, match.groups()[:3])) if match else modified
     if date.date() >= now.date():
         return None
-    return f'{date:%Y-%m-%d}-{kind}'
+    return f'{ARCHIVE_DIR}/{date:%Y-%m-%d}-{kind}'
 
 
 def ensure_directory(path: Path) -> None:
@@ -106,26 +121,103 @@ def ensure_directory(path: Path) -> None:
         raise ValueError(f'not a regular directory: {path}')
 
 
-def archive_completed_days(root: Path, now: datetime | None = None) -> dict:
+def _move_no_overwrite(src: Path, dst: Path) -> None:
+    # Refuse replacement and cross-filesystem copy/delete moves.
+    Gio.File.new_for_path(str(src)).move(
+        Gio.File.new_for_path(str(dst)), MOVE_FLAGS, None, None)
+
+
+def _merge_directory(src: Path, dst: Path, rel_folder: str, result: dict) -> None:
+    ensure_directory(dst)
+    for child in list(src.iterdir()):
+        if child.is_symlink() or not child.is_file():
+            result['errors'].append(f'{src.name}/{child.name}: skipped non-regular entry')
+            continue
+        try:
+            _move_no_overwrite(child, dst / child.name)
+            result['moved'] += 1
+            result['folders'][rel_folder] = result['folders'].get(rel_folder, 0) + 1
+        except Exception as exc:
+            result['errors'].append(f'{src.name}/{child.name}: {exc}')
+    if not any(src.iterdir()):
+        src.rmdir()
+        result['movedFolders'] += 1
+
+
+def archive_completed_days(root: Path, now: datetime | None = None, dry_run: bool = False) -> dict:
     now = now or datetime.now()
     ensure_directory(root)
-    result = {'moved': 0, 'folders': {}, 'errors': []}
-    for path in list(root.iterdir()):
+    result = {'moved': 0, 'movedFolders': 0, 'folders': {}, 'errors': []}
+    archives_dir = root / ARCHIVE_DIR
+    archives_prepared = False
+    prepared: set[str] = set()
+    entries = list(root.iterdir())
+
+    def ensure_archives() -> None:
+        nonlocal archives_prepared
+        if not archives_prepared:
+            ensure_directory(archives_dir)
+            archives_prepared = True
+
+    # Move top-level completed daily directories into archives/ before loose files
+    # so whole-directory renames stay atomic whenever the target does not yet exist.
+    for path in entries:
+        if path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            day_dir = completed_archive_dir(path.name, now)
+            if day_dir is None:
+                continue
+            rel_folder = f'{ARCHIVE_DIR}/{day_dir}'
+            if dry_run:
+                result['movedFolders'] += 1
+                continue
+            ensure_archives()
+            dst = archives_dir / day_dir
+            try:
+                _move_no_overwrite(path, dst)
+                result['movedFolders'] += 1
+                prepared.add(day_dir)
+            except GLib.Error as exc:
+                if not exc.matches(Gio.io_error_quark(), Gio.IOErrorEnum.EXISTS):
+                    raise
+                _merge_directory(path, dst, rel_folder, result)
+                prepared.add(day_dir)
+        except Exception as exc:
+            result['errors'].append(f'{path.name}: {exc}')
+
+    for path in entries:
         if path.is_symlink() or not path.is_file():
             continue
         try:
             folder = archive_folder(path.name, datetime.fromtimestamp(path.stat().st_mtime), now)
             if folder is None:
                 continue
-            target = root / folder
-            ensure_directory(target)
-            # Refuse replacement and cross-filesystem copy/delete moves.
-            Gio.File.new_for_path(str(path)).move(
-                Gio.File.new_for_path(str(target / path.name)),
-                Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE,
-                None, None)
+            day_dir = folder[len(ARCHIVE_DIR) + 1:]
+            if not dry_run:
+                ensure_archives()
+                target = archives_dir / day_dir
+                if day_dir not in prepared:
+                    ensure_directory(target)
+                    prepared.add(day_dir)
+                _move_no_overwrite(path, target / path.name)
             result['moved'] += 1
             result['folders'][folder] = result['folders'].get(folder, 0) + 1
         except Exception as exc:
             result['errors'].append(f'{path.name}: {exc}')
     return result
+
+
+if __name__ == '__main__':
+    args = sys.argv[1:]
+    dry_run = '--dry-run' in args
+    roots = [arg for arg in args if arg != '--dry-run']
+    root = Path(roots[0]) if roots else Path.home() / 'Screenshots'
+    try:
+        summary = archive_completed_days(root, dry_run=dry_run)
+        print(json.dumps(summary))
+        if summary['errors']:
+            sys.exit(1)
+    except Exception as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(1)

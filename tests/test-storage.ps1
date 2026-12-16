@@ -16,31 +16,117 @@ foreach ($case in $secretCases) {
 }
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ('clipboard-storage-ps-' + [guid]::NewGuid())
 [System.IO.Directory]::CreateDirectory($root) | Out-Null
+$archives = Join-Path $root 'archives'
+[System.IO.Directory]::CreateDirectory($archives) | Out-Null
 $old = Join-Path $root '20250515123456.png'
 [System.IO.File]::WriteAllText($old, 'original')
 $before = [System.IO.File]::GetLastWriteTimeUtc($old)
 $current = Join-Path $root '20260923123456.txt'
 [System.IO.File]::WriteAllText($current, 'current')
-$target = Join-Path $root '2025-05-15-images'
+$target = Join-Path $archives '2025-05-15-images'
 [System.IO.Directory]::CreateDirectory($target) | Out-Null
 $collision = Join-Path $root '20250515123457.png'
 $collisionTarget = Join-Path $target '20250515123457.png'
 [System.IO.File]::WriteAllText($collision, 'source')
 [System.IO.File]::WriteAllText($collisionTarget, 'destination')
+
+$legacyDir = Join-Path $root '2025-05-14-images'
+[System.IO.Directory]::CreateDirectory($legacyDir) | Out-Null
+$legacyFile = Join-Path $legacyDir '20250514111111.png'
+[System.IO.File]::WriteAllText($legacyFile, 'legacy')
+$legacyBefore = [System.IO.File]::GetLastWriteTimeUtc($legacyFile)
+
+$mergeSrc = Join-Path $root '2025-05-15-txt'
+[System.IO.Directory]::CreateDirectory($mergeSrc) | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $mergeSrc 'unique_20250515100000.txt'), 'unique')
+[System.IO.File]::WriteAllText((Join-Path $mergeSrc 'clash_20250515100001.txt'), 'merge source')
+$mergeDst = Join-Path $archives '2025-05-15-txt'
+[System.IO.Directory]::CreateDirectory($mergeDst) | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $mergeDst 'clash_20250515100001.txt'), 'merge dest')
+
+[System.IO.Directory]::CreateDirectory((Join-Path $root '2026-09-23-txt')) | Out-Null
+[System.IO.Directory]::CreateDirectory((Join-Path $root '2026-10-01-images')) | Out-Null
+[System.IO.Directory]::CreateDirectory((Join-Path $root 'notes')) | Out-Null
+[System.IO.Directory]::CreateDirectory((Join-Path $root '2025-02-30-images')) | Out-Null
+
 $result = Move-CompletedClipboardDays $root ([datetime]'2026-09-23')
-Assert ($result.moved -eq 1 -and $result.errors.Count -eq 1) ($result | ConvertTo-Json)
+Assert ($result.moved -eq 2 -and $result.movedFolders -eq 1 -and $result.errors.Count -eq 3) ($result | ConvertTo-Json)
 $moved = Join-Path $target '20250515123456.png'
 Assert ([System.IO.File]::ReadAllText($moved) -eq 'original') 'Move contents'
 Assert ([System.IO.File]::GetLastWriteTimeUtc($moved) -eq $before) 'Modified time'
+$movedLegacy = Join-Path (Join-Path $archives '2025-05-14-images') '20250514111111.png'
+Assert (-not [System.IO.Directory]::Exists($legacyDir)) 'Legacy source removed'
+Assert ([System.IO.File]::ReadAllText($movedLegacy) -eq 'legacy') 'Legacy move contents'
+Assert ([System.IO.File]::GetLastWriteTimeUtc($movedLegacy) -eq $legacyBefore) 'Legacy modified time'
+Assert ([System.IO.File]::ReadAllText((Join-Path $mergeDst 'unique_20250515100000.txt')) -eq 'unique') 'Merge moved unique'
+Assert ([System.IO.File]::ReadAllText((Join-Path $mergeSrc 'clash_20250515100001.txt')) -eq 'merge source') 'Merge collision source'
+Assert ([System.IO.File]::ReadAllText((Join-Path $mergeDst 'clash_20250515100001.txt')) -eq 'merge dest') 'Merge collision dest'
 Assert ([System.IO.File]::ReadAllText($collision) -eq 'source') 'Collision source'
 Assert ([System.IO.File]::ReadAllText($collisionTarget) -eq 'destination') 'Collision destination'
 Assert ([System.IO.File]::Exists($current)) 'Current day'
-Assert ((Move-CompletedClipboardDays $root ([datetime]'2026-09-23')).moved -eq 0) 'Rerun'
+Assert ([System.IO.Directory]::Exists((Join-Path $root '2026-09-23-txt'))) 'Today dir kept'
+Assert ([System.IO.Directory]::Exists((Join-Path $root '2026-10-01-images'))) 'Future dir kept'
+Assert ([System.IO.Directory]::Exists((Join-Path $root 'notes'))) 'Unrelated dir kept'
+Assert ([System.IO.Directory]::Exists((Join-Path $root '2025-02-30-images'))) 'Invalid date dir kept'
+$rerun = Move-CompletedClipboardDays $root ([datetime]'2026-09-23')
+Assert ($rerun.moved -eq 0 -and $rerun.movedFolders -eq 0) 'Rerun'
 [System.IO.File]::Delete($collisionTarget)
-Assert ((Move-CompletedClipboardDays $root ([datetime]'2026-09-23')).moved -eq 1) 'Resume'
-Assert ((Move-CompletedClipboardDays $root ([datetime]'2026-09-24')).moved -eq 1) 'Rollover'
-Write-Output "PASS PowerShell: $($cases.Count) policy cases, $($secretCases.Count) secret cases, moves, collisions, metadata, resume, rollover"
+[System.IO.File]::Delete((Join-Path $mergeDst 'clash_20250515100001.txt'))
+$resumed = Move-CompletedClipboardDays $root ([datetime]'2026-09-23')
+Assert ($resumed.moved -eq 2 -and $resumed.movedFolders -eq 1 -and $resumed.errors.Count -eq 1) ($resumed | ConvertTo-Json)
+Assert (-not [System.IO.Directory]::Exists($mergeSrc)) 'Empty merged source dir removed'
+$rollover = Move-CompletedClipboardDays $root ([datetime]'2026-09-24')
+Assert ($rollover.moved -eq 1 -and $rollover.movedFolders -eq 1) ($rollover | ConvertTo-Json)
+Assert ([System.IO.File]::Exists((Join-Path (Join-Path $archives '2026-09-23-txt') '20260923123456.txt'))) 'Rollover into archives'
 [System.IO.Directory]::Delete($root, $true)
+
+# Dry-run must not create archives/ or move files/folders.
+$dryRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('clipboard-dry-ps-' + [guid]::NewGuid())
+[System.IO.Directory]::CreateDirectory($dryRoot) | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $dryRoot '20250501000000.png'), 'dry')
+[System.IO.Directory]::CreateDirectory((Join-Path $dryRoot '2025-05-02-images')) | Out-Null
+$dryResult = Move-CompletedClipboardDays $dryRoot ([datetime]'2026-09-23') -PlanOnly
+Assert ($dryResult.moved -eq 1 -and $dryResult.movedFolders -eq 1 -and $dryResult.errors.Count -eq 0) ($dryResult | ConvertTo-Json)
+Assert (-not [System.IO.Directory]::Exists((Join-Path $dryRoot 'archives'))) 'Dry-run creates no archives dir'
+[System.IO.Directory]::Delete($dryRoot, $true)
+
+# Merge preserves unexpected subdirectories and does not delete non-empty source.
+$nestedRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('clipboard-nested-ps-' + [guid]::NewGuid())
+$nestedSrc = Join-Path $nestedRoot '2025-05-15-images'
+[System.IO.Directory]::CreateDirectory((Join-Path $nestedSrc 'nested')) | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $nestedSrc '20250515000000.png'), 'ok')
+$nestedDst = Join-Path (Join-Path $nestedRoot 'archives') '2025-05-15-images'
+[System.IO.Directory]::CreateDirectory($nestedDst) | Out-Null
+$nestedResult = Move-CompletedClipboardDays $nestedRoot ([datetime]'2026-09-23')
+Assert ($nestedResult.moved -eq 1 -and $nestedResult.movedFolders -eq 0 -and $nestedResult.errors.Count -eq 1) ($nestedResult | ConvertTo-Json)
+Assert ([System.IO.File]::Exists((Join-Path $nestedDst '20250515000000.png'))) 'Nested merge moves file'
+Assert ([System.IO.Directory]::Exists((Join-Path $nestedSrc 'nested'))) 'Nested subdir preserved'
+[System.IO.Directory]::Delete($nestedRoot, $true)
+
+# Symlinked / junctioned archives/ and target day folders must be rejected without moving anything.
+$symRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('clipboard-symarch-ps-' + [guid]::NewGuid())
+$symOutside = Join-Path ([System.IO.Path]::GetTempPath()) ('clipboard-outside-ps-' + [guid]::NewGuid())
+[System.IO.Directory]::CreateDirectory($symRoot) | Out-Null
+[System.IO.Directory]::CreateDirectory($symOutside) | Out-Null
+$linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+New-Item -ItemType $linkType -Path (Join-Path $symRoot 'archives') -Target $symOutside | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $symRoot '20250501000000.png'), 'stay')
+[System.IO.Directory]::CreateDirectory((Join-Path $symRoot '2025-05-02-images')) | Out-Null
+$symResult = Move-CompletedClipboardDays $symRoot ([datetime]'2026-09-23')
+Assert ($symResult.moved -eq 0 -and $symResult.movedFolders -eq 0 -and $symResult.errors.Count -eq 2) ($symResult | ConvertTo-Json)
+Assert ([System.IO.File]::Exists((Join-Path $symRoot '20250501000000.png'))) 'File stays when archives is link'
+Assert ([System.IO.Directory]::Exists((Join-Path $symRoot '2025-05-02-images'))) 'Folder stays when archives is link'
+[System.IO.Directory]::Delete((Join-Path $symRoot 'archives'))
+[System.IO.Directory]::CreateDirectory((Join-Path $symRoot 'archives')) | Out-Null
+New-Item -ItemType $linkType -Path (Join-Path (Join-Path $symRoot 'archives') '2025-05-02-images') -Target $symOutside | Out-Null
+$symDayResult = Move-CompletedClipboardDays $symRoot ([datetime]'2026-09-23')
+Assert ($symDayResult.moved -eq 1 -and $symDayResult.movedFolders -eq 0 -and $symDayResult.errors.Count -eq 1) ($symDayResult | ConvertTo-Json)
+Assert ([System.IO.Directory]::Exists((Join-Path $symRoot '2025-05-02-images'))) 'Folder stays when archive target is link'
+[System.IO.Directory]::Delete((Join-Path (Join-Path $symRoot 'archives') '2025-05-02-images'))
+[System.IO.Directory]::Delete($symRoot, $true)
+[System.IO.Directory]::Delete($symOutside, $true)
+
+Write-Output "PASS PowerShell: $($cases.Count) policy cases, $($secretCases.Count) secret cases, archives/ moves, folder consolidation, merge, collisions, symlinks, metadata, resume, rollover, dry-run"
 foreach ($psFile in 'SaveClipboardWatcher.ps1', 'ClipboardStorage.ps1', 'install-clipboard-watcher.ps1') {
     $tokens = $null; $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile(

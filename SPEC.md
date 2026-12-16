@@ -12,17 +12,27 @@ Linux X11, and Windows.
 - **Capture timestamps:** Taken when capture begins, before reading or writing
   clipboard data.
 - **Daily archive folders:** Today's files remain in the root directory.
-  Completed days move into direct children named `YYYY-MM-DD-images` and
-  `YYYY-MM-DD-txt` (for example, `2025-05-15-images`, `2025-05-15-txt`).
+  Completed days move into `archives/YYYY-MM-DD-images` and
+  `archives/YYYY-MM-DD-txt` (for example, `archives/2025-05-15-images`,
+  `archives/2025-05-15-txt`) so the root holds only one archive folder plus
+  today's captures.
+- **Top-level daily folder consolidation:** Any completed top-level
+  `YYYY-MM-DD-images` or `YYYY-MM-DD-txt` directory found in the root is moved
+  into `archives/` on the archive pass (atomically renamed when the destination
+  does not exist; merged file-by-file without overwriting when it already
+  exists, removing the source directory only when empty). Today's and
+  future-dated daily folders, symlinks/reparse points, and unrelated
+  directories remain untouched; invalid calendar dates (such as
+  `2025-02-30-images`) record an error and stay in place.
 - **Rollover timing:** The organizer runs on startup and at local midnight. A
   clipboard event also checks for a changed day (handling suspend or clock
   adjustments). A capture that begins before midnight and finishes afterward
   triggers another archive pass.
 - **No deletion or compression:** Future-dated files remain in the root.
-  Existing archive subdirectories are not scanned or rearranged. No one-time
-  migration marker is used: startup scans top-level files so partial moves
-  resume cleanly and older files dropped into the root are archived on the next
-  pass.
+  Subdirectories inside `archives/` and unrelated top-level directories are not
+  scanned or rearranged. No one-time migration marker is used: startup scans
+  top-level entries so partial moves resume cleanly and older files or daily
+  folders dropped into the root are archived on the next pass.
 - **Non-intrusive capture:** None of the savers modify or write back to the
   clipboard. Copied text and images remain available to paste.
 - **No polling:** Every platform uses event-driven OS/compositor notifications.
@@ -134,7 +144,7 @@ directories, symlinks, and unrecognized file types are left untouched.
   `NO_FALLBACK_FOR_MOVE` (refusing cross-filesystem copy+delete).
 - Windows uses the non-overwriting `[System.IO.File]::Move(src, dst)` overload
   between sibling directories.
-- Archive target directories must be real directories (symlinks and Windows
-  reparse points/junctions are rejected).
+- Both `archives` and each daily archive target directory must be real
+  directories (symlinks and Windows reparse points/junctions are rejected).
 - Directory enumeration completes before any move begins. Other files continue
   processing when one file errors, and all errors are reported visibly.

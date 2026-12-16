@@ -14,8 +14,10 @@ zero-overlay screenshot-to-clipboard helpers.
   remain pasteable.
 - **Daily archive folders:** Today's captures stay in `~/Screenshots` (Linux)
   or `C:\Screenshots` (Windows). Completed days automatically move into
-  `YYYY-MM-DD-images` and `YYYY-MM-DD-txt` at startup and midnight without
-  overwriting.
+  `archives/YYYY-MM-DD-images` and `archives/YYYY-MM-DD-txt` at startup and
+  midnight without overwriting (and any legacy top-level `YYYY-MM-DD-*` folders
+  are automatically moved into `archives/`), keeping the root directory focused
+  on today's captures.
 - **Skips secrets and short clips:** Password-manager hints, clips of 18
   characters or fewer, API keys/tokens/private keys, and password-shaped single
   words are skipped across all three platforms using one shared test suite.
@@ -65,6 +67,13 @@ bash linux-x11/install-clipboard-saver.sh
 ```
 
 Logs go to `~/.local/state/autosave-clipboard-images/linux-clipboard-saver.log`.
+
+Run the daily archive pass manually:
+
+```sh
+/usr/bin/python3 linux-x11/clipboard_storage.py --dry-run
+/usr/bin/python3 linux-x11/clipboard_storage.py
+```
 
 **Optional companion — fast X11 screenshot to clipboard:**
 `screenshot-to-clipboard.py` captures the screen (or `--window`), writes the

@@ -3,5 +3,5 @@
   "name": "Clipboard Image Saver",
   "description": "Saves images (and text, except short clips, keys and passwords) copied to the clipboard into ~/Screenshots. Event-driven via the compositor's MetaSelection owner-changed signal — no polling, no UI interference. The supported way to auto-capture the clipboard on GNOME Wayland, where background apps are otherwise blocked.",
   "shell-version": ["50"],
-  "version": 6
+  "version": 7
 }

@@ -52,6 +52,17 @@ function Test-ClipboardSecret {
     return @($kinds).Count -ge 3
 }
 
+function Get-CompletedClipboardArchiveDir {
+    param([string] $Name, [datetime] $Now)
+
+    $match = [regex]::Match($Name, '^(\d{4})-(\d{2})-(\d{2})-(images|txt)$')
+    if (-not $match.Success) { return $null }
+    $date = [datetime]::new([int]$match.Groups[1].Value,
+        [int]$match.Groups[2].Value, [int]$match.Groups[3].Value)
+    if ($date.Date -ge $Now.Date) { return $null }
+    return $Name
+}
+
 function Get-ClipboardArchiveFolder {
     param([string] $Name, [datetime] $Modified, [datetime] $Now)
 
@@ -76,7 +87,7 @@ function Get-ClipboardArchiveFolder {
             [int]$match.Groups[2].Value, [int]$match.Groups[3].Value)
     }
     if ($date.Date -ge $Now.Date) { return $null }
-    return '{0}-{1}' -f $date.ToString('yyyy-MM-dd'), $kind
+    return 'archives/{0}-{1}' -f $date.ToString('yyyy-MM-dd'), $kind
 }
 
 function Assert-ClipboardDirectory {
@@ -90,21 +101,103 @@ function Assert-ClipboardDirectory {
     }
 }
 
+function Merge-ClipboardDirectory {
+    param([string] $Source, [string] $Destination, [string] $RelFolder, [hashtable] $Result)
+
+    Assert-ClipboardDirectory $Destination
+    $dirName = [System.IO.Path]::GetFileName($Source)
+    foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Source)) {
+        $entryName = [System.IO.Path]::GetFileName($entry)
+        try {
+            $entryAttrs = [System.IO.File]::GetAttributes($entry)
+            if (($entryAttrs -band [System.IO.FileAttributes]::ReparsePoint) -or
+                ($entryAttrs -band [System.IO.FileAttributes]::Directory)) {
+                $Result.errors.Add(('{0}/{1}: skipped non-regular entry' -f $dirName, $entryName))
+                continue
+            }
+            [System.IO.File]::Move($entry, (Join-Path $Destination $entryName))
+            $Result.moved++
+            $Result.folders[$RelFolder]++
+        }
+        catch {
+            $Result.errors.Add(('{0}/{1}: {2}' -f $dirName, $entryName, $_.Exception.Message))
+        }
+    }
+    if (@([System.IO.Directory]::GetFileSystemEntries($Source)).Count -eq 0) {
+        [System.IO.Directory]::Delete($Source, $false)
+        $Result.movedFolders++
+    }
+}
+
 function Move-CompletedClipboardDays {
     param([string] $Directory, [datetime] $Now = (Get-Date), [switch] $PlanOnly)
 
     Assert-ClipboardDirectory $Directory
-    $result = @{ moved = 0; folders = @{}; errors = [System.Collections.Generic.List[string]]::new() }
-    foreach ($path in [System.IO.Directory]::GetFiles($Directory)) {
+    $archiveRoot = 'archives'
+    $archivesDir = Join-Path $Directory $archiveRoot
+    $archivesPrepared = $false
+    $prepared = [System.Collections.Generic.HashSet[string]]::new()
+    $result = @{ moved = 0; movedFolders = 0; folders = @{}; errors = [System.Collections.Generic.List[string]]::new() }
+    $dirs = [System.IO.Directory]::GetDirectories($Directory)
+    $files = [System.IO.Directory]::GetFiles($Directory)
+
+    # Move top-level completed daily directories into archives/ before loose files
+    # so whole-directory renames stay atomic whenever the target does not yet exist.
+    foreach ($path in $dirs) {
+        $dirInfo = [System.IO.DirectoryInfo]::new($path)
+        if ($dirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+        try {
+            $dayDir = Get-CompletedClipboardArchiveDir $dirInfo.Name $Now
+            if (-not $dayDir) { continue }
+            $relFolder = '{0}/{1}' -f $archiveRoot, $dayDir
+            if ($PlanOnly) {
+                $result.movedFolders++
+                continue
+            }
+            if (-not $archivesPrepared) {
+                Assert-ClipboardDirectory $archivesDir
+                $archivesPrepared = $true
+            }
+            $target = Join-Path $archivesDir $dayDir
+            try {
+                [System.IO.Directory]::Move($dirInfo.FullName, $target)
+                $result.movedFolders++
+                $null = $prepared.Add($dayDir)
+            }
+            catch [System.IO.IOException] {
+                $moveError = $_
+                $targetExists = $false
+                try {
+                    [System.IO.File]::GetAttributes($target) | Out-Null
+                    $targetExists = $true
+                }
+                catch { }
+                if (-not $targetExists) { throw $moveError }
+                Merge-ClipboardDirectory -Source $dirInfo.FullName -Destination $target -RelFolder $relFolder -Result $result
+                $null = $prepared.Add($dayDir)
+            }
+        }
+        catch { $result.errors.Add(('{0}: {1}' -f $dirInfo.Name, $_.Exception.Message)) }
+    }
+
+    foreach ($path in $files) {
         $file = [System.IO.FileInfo]::new($path)
         if ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
         try {
             $folder = Get-ClipboardArchiveFolder $file.Name $file.LastWriteTime $Now
             if (-not $folder) { continue }
-            $target = Join-Path $Directory $folder
+            $dayDir = $folder.Substring($archiveRoot.Length + 1)
+            $target = Join-Path $archivesDir $dayDir
             if (-not $PlanOnly) {
-                Assert-ClipboardDirectory $target
-                # Sibling directory, no junctions and no overwrite overload.
+                if (-not $archivesPrepared) {
+                    Assert-ClipboardDirectory $archivesDir
+                    $archivesPrepared = $true
+                }
+                if (-not $prepared.Contains($dayDir)) {
+                    Assert-ClipboardDirectory $target
+                    $null = $prepared.Add($dayDir)
+                }
+                # Sibling directory under archives/, no junctions and no overwrite overload.
                 [System.IO.File]::Move($file.FullName, (Join-Path $target $file.Name))
             }
             $result.moved++
@@ -121,8 +214,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         $result | ConvertTo-Json -Depth 4
         if ($result.errors.Count) { throw ($result.errors -join "`n") }
         if (-not $DryRun) {
+            $foldersNote = if ($result.movedFolders) { ', {0} folders' -f $result.movedFolders } else { '' }
             Add-Content -LiteralPath (Join-Path $Root 'watcher.log') -Encoding UTF8 -Value (
-                '[{0}] Daily archive: moved {1} files' -f (Get-Date).ToString('s'), $result.moved)
+                '[{0}] Daily archive: moved {1} files{2}' -f (Get-Date).ToString('s'), $result.moved, $foldersNote)
         }
     }
     catch {
