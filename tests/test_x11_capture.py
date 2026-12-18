@@ -159,6 +159,66 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(attempts, [NOTE, NOTE])
             self.assertEqual([p.read_text() for p in root.glob('*.txt')], [NOTE])
 
+    def test_missing_display_exits_with_no_display_code(self):
+        gtk = SimpleNamespace(init_check=lambda args: (False, []))
+        err = io.StringIO()
+        with patch.object(saver, 'Gtk', gtk), contextlib.redirect_stderr(err):
+            self.assertEqual(saver.main(), saver.EXIT_NO_DISPLAY)
+        self.assertEqual(saver.EXIT_NO_DISPLAY, 78)
+        self.assertIn('DISPLAY', err.getvalue())
+
+    def test_installer_writes_bounded_unit_and_xdg_autostart(self):
+        import os
+        import subprocess
+
+        installer = linux_dir / 'install-clipboard-saver.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / 'bin'
+            fake_bin.mkdir()
+            calls_log = tmp_path / 'systemctl.log'
+            stub = fake_bin / 'systemctl'
+            stub.write_text(
+                f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{calls_log}"\nexit 0\n',
+                encoding='utf-8',
+            )
+            stub.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'XAUTHORITY')}
+            env['HOME'] = str(tmp_path)
+            env['PATH'] = f"{fake_bin}:{env.get('PATH', '')}"
+
+            proc = subprocess.run(['bash', str(installer)], env=env, capture_output=True, text=True, check=True)
+            self.assertIn('No X11 DISPLAY is active right now', proc.stdout)
+
+            unit = (tmp_path / '.config/systemd/user/linux-clipboard-saver.service').read_text(encoding='utf-8')
+            self.assertIn('ConditionEnvironment=DISPLAY', unit)
+            self.assertIn('StartLimitIntervalSec=300', unit)
+            self.assertIn('StartLimitBurst=5', unit)
+            self.assertIn('Restart=on-failure', unit)
+            self.assertIn('RestartPreventExitStatus=78', unit)
+            self.assertIn('WantedBy=graphical-session.target', unit)
+            self.assertNotIn('WantedBy=default.target', unit)
+            self.assertNotIn('StandardOutput=append:', unit)
+
+            desktop = (tmp_path / '.config/autostart/linux-clipboard-saver.desktop').read_text(encoding='utf-8')
+            self.assertIn('import-environment DISPLAY XAUTHORITY', desktop)
+            self.assertIn('linux-clipboard-saver.service', desktop)
+
+            calls = calls_log.read_text(encoding='utf-8').splitlines()
+            self.assertIn('--user disable linux-clipboard-saver.service', calls)
+            self.assertIn('--user enable linux-clipboard-saver.service', calls)
+            self.assertIn('--user stop linux-clipboard-saver.service', calls)
+            self.assertNotIn('--user restart linux-clipboard-saver.service', calls)
+
+            # With DISPLAY present, installer imports DISPLAY/XAUTHORITY and restarts immediately.
+            calls_log.unlink()
+            env_x11 = {**env, 'DISPLAY': ':0'}
+            proc2 = subprocess.run(['bash', str(installer)], env=env_x11, capture_output=True, text=True, check=True)
+            self.assertIn('DISPLAY=:0', proc2.stdout)
+            calls2 = calls_log.read_text(encoding='utf-8').splitlines()
+            self.assertIn('--user import-environment DISPLAY XAUTHORITY', calls2)
+            self.assertIn('--user restart linux-clipboard-saver.service', calls2)
+
 
 if __name__ == '__main__':
     unittest.main()

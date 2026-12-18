@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import signal
 import sys
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,8 @@ from clipboard_storage import PASSWORD_MANAGER_HINT, archive_completed_days, loo
 
 
 SAVE_DIR = Path.home() / "Screenshots"
+# EX_CONFIG: paired with RestartPreventExitStatus=78 so systemd never crash-loops when headless.
+EXIT_NO_DISPLAY = 78
 
 
 def timestamp(captured: datetime) -> str:
@@ -79,8 +82,8 @@ def saved_recently(png_data: bytes, seconds: float = 10) -> bool:
 def main() -> int:
     ok, _ = Gtk.init_check(sys.argv)
     if not ok:
-        print("Unable to initialize GTK; is DISPLAY available?", file=sys.stderr)
-        return 1
+        print("Unable to initialize GTK; no usable X11 DISPLAY available.", file=sys.stderr)
+        return EXIT_NO_DISPLAY
 
     SAVE_DIR.mkdir(parents=True, exist_ok=True)
     clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
@@ -175,6 +178,9 @@ def main() -> int:
 
     clipboard.connect("owner-change", on_owner_change)
     handle_clipboard_change()
+
+    if hasattr(GLib, "unix_signal_add"):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (Gtk.main_quit(), GLib.SOURCE_REMOVE)[1])
 
     try:
         Gtk.main()

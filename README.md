@@ -59,14 +59,18 @@ bash gnome/install-snip-clipboard.sh
 ### Linux X11 (`linux-x11/`)
 
 GTK 3 Python daemon managed as a systemd user service
-(`linux-clipboard-saver.service`). For real X11 sessions (Mint/Cinnamon, XFCE,
-etc. — GTK `owner-change` does not fire under GNOME Wayland).
+(`linux-clipboard-saver.service`, paired with an XDG autostart entry in
+`~/.config/autostart/linux-clipboard-saver.desktop` so X11 desktops that do not
+activate `graphical-session.target` start it automatically on login without
+crash-looping on headless or lingering boots). For real X11 sessions
+(Mint/Cinnamon, XFCE, etc. — GTK `owner-change` does not fire under GNOME
+Wayland).
 
 ```sh
 bash linux-x11/install-clipboard-saver.sh
 ```
 
-Logs go to `~/.local/state/autosave-clipboard-images/linux-clipboard-saver.log`.
+Logs go to the user journal (`journalctl --user -u linux-clipboard-saver`).
 
 Run the daily archive pass manually:
 
